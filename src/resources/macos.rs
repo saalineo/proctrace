@@ -6,6 +6,7 @@ use std::collections::HashMap;
 const PROC_PIDLISTTHREADS: libc::c_int = 6;
 const PROC_PIDTHREADINFO: libc::c_int = 5;
 const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+const PROC_PIDFDPIPEINFO: libc::c_int = 6;
 const SOCKINFO_TCP: libc::c_int = 2;
 
 #[repr(C)]
@@ -186,6 +187,21 @@ struct SocketFDInfo {
     pub psi: SocketInfo,
 }
 
+#[repr(C)]
+struct PipeInfo {
+    pub pipe_stat: VInfoStat,
+    pub pipe_handle: u64,
+    pub pipe_peerhandle: u64,
+    pub pipe_status: libc::c_int,
+    pub rfu_1: libc::c_int,
+}
+
+#[repr(C)]
+struct PipeFDInfo {
+    pub pfi: ProcFileInfo,
+    pub pipeinfo: PipeInfo,
+}
+
 fn macos_tcp_state_name(state: libc::c_int) -> &'static str {
     match state {
         0 => "CLOSED",
@@ -203,6 +219,42 @@ fn macos_tcp_state_name(state: libc::c_int) -> &'static str {
     }
 }
 
+fn query_socket_fd_info(pid: libc::pid_t, fd: i32) -> Result<SocketFDInfo, std::io::Error> {
+    let mut sock_info: SocketFDInfo = unsafe { std::mem::zeroed() };
+    let ret = unsafe {
+        libc::proc_pidfdinfo(
+            pid,
+            fd,
+            PROC_PIDFDSOCKETINFO,
+            (&mut sock_info as *mut SocketFDInfo).cast::<libc::c_void>(),
+            std::mem::size_of::<SocketFDInfo>() as libc::c_int,
+        )
+    };
+    if ret > 0 {
+        Ok(sock_info)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn query_pipe_fd_info(pid: libc::pid_t, fd: i32) -> Result<PipeFDInfo, std::io::Error> {
+    let mut pipe_info: PipeFDInfo = unsafe { std::mem::zeroed() };
+    let ret = unsafe {
+        libc::proc_pidfdinfo(
+            pid,
+            fd,
+            PROC_PIDFDPIPEINFO,
+            (&mut pipe_info as *mut PipeFDInfo).cast::<libc::c_void>(),
+            std::mem::size_of::<PipeFDInfo>() as libc::c_int,
+        )
+    };
+    if ret >= std::mem::size_of::<PipeFDInfo>() as libc::c_int {
+        Ok(pipe_info)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 fn collect_macos_sockets() -> HashMap<String, u32> {
     let mut state_counts: HashMap<String, u32> = HashMap::new();
     let fds = match list_fd_info() {
@@ -213,20 +265,12 @@ fn collect_macos_sockets() -> HashMap<String, u32> {
     let pid = unsafe { libc::getpid() };
     for fd_info in fds {
         if fd_info.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32 {
-            let mut sock_info: SocketFDInfo = unsafe { std::mem::zeroed() };
-            let ret = unsafe {
-                libc::proc_pidfdinfo(
-                    pid,
-                    fd_info.proc_fd,
-                    PROC_PIDFDSOCKETINFO,
-                    (&mut sock_info as *mut SocketFDInfo).cast::<libc::c_void>(),
-                    std::mem::size_of::<SocketFDInfo>() as libc::c_int,
-                )
-            };
-            if ret > 0 && sock_info.psi.soi_kind == SOCKINFO_TCP {
-                let tcp_state = unsafe { sock_info.psi.soi_proto.pri_tcp.tcpsi_state };
-                let state_str = macos_tcp_state_name(tcp_state);
-                *state_counts.entry(state_str.to_string()).or_insert(0) += 1;
+            if let Ok(sock_info) = query_socket_fd_info(pid, fd_info.proc_fd) {
+                if sock_info.psi.soi_kind == SOCKINFO_TCP {
+                    let tcp_state = unsafe { sock_info.psi.soi_proto.pri_tcp.tcpsi_state };
+                    let state_str = macos_tcp_state_name(tcp_state);
+                    *state_counts.entry(state_str.to_string()).or_insert(0) += 1;
+                }
             }
         }
     }
@@ -463,20 +507,102 @@ pub fn snapshot_extended(
     Ok(ext)
 }
 
+fn resolve_vnode_fd_label(fd: i32) -> Option<String> {
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    let ret = unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) };
+    if ret == 0 {
+        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        if len > 0 {
+            buf.truncate(len);
+            return Some(String::from_utf8_lossy(&buf).into_owned());
+        }
+    } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
+        return None;
+    }
+    Some(format!("vnode:[fd={fd}]"))
+}
+
 pub fn list_fd_paths() -> Result<Vec<String>, ProctraceError> {
+    let pid = unsafe { libc::getpid() };
     let mut paths = Vec::new();
     for fd_info in list_fd_info()? {
         let fd = fd_info.proc_fd;
-        let mut buf = vec![0u8; libc::PATH_MAX as usize];
-        let ret = unsafe {
-            libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr())
+        let label = match fd_info.proc_fdtype as libc::c_int {
+            libc::PROX_FDTYPE_VNODE => match resolve_vnode_fd_label(fd) {
+                Some(path) => path,
+                None => continue,
+            },
+            libc::PROX_FDTYPE_SOCKET => match query_socket_fd_info(pid, fd) {
+                Ok(sock_info) if sock_info.psi.soi_so != 0 => {
+                    format!("socket:[{}]", sock_info.psi.soi_so)
+                }
+                Ok(_) => format!("socket:[fd={fd}]"),
+                Err(err) if err.raw_os_error() == Some(libc::EBADF) => continue,
+                Err(_) => format!("socket:[fd={fd}]"),
+            },
+            libc::PROX_FDTYPE_PIPE => match query_pipe_fd_info(pid, fd) {
+                Ok(pipe_info) if pipe_info.pipeinfo.pipe_handle != 0 => {
+                    format!("pipe:[{}]", pipe_info.pipeinfo.pipe_handle)
+                }
+                Ok(_) => format!("pipe:[fd={fd}]"),
+                Err(err) if err.raw_os_error() == Some(libc::EBADF) => continue,
+                Err(_) => format!("pipe:[fd={fd}]"),
+            },
+            libc::PROX_FDTYPE_KQUEUE => format!("kqueue:[fd={fd}]"),
+            libc::PROX_FDTYPE_PSHM => format!("pshm:[fd={fd}]"),
+            libc::PROX_FDTYPE_PSEM => format!("psem:[fd={fd}]"),
+            libc::PROX_FDTYPE_FSEVENTS => format!("fsevents:[fd={fd}]"),
+            libc::PROX_FDTYPE_NETPOLICY => format!("netpolicy:[fd={fd}]"),
+            libc::PROX_FDTYPE_CHANNEL => format!("channel:[fd={fd}]"),
+            libc::PROX_FDTYPE_NEXUS => format!("nexus:[fd={fd}]"),
+            libc::PROX_FDTYPE_ATALK => format!("atalk:[fd={fd}]"),
+            other => format!("fd:[{fd}:type={other}]"),
         };
-        if ret == 0 {
-            let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-            buf.truncate(len);
-            paths.push(String::from_utf8_lossy(&buf).into_owned());
-        }
+        paths.push(label);
     }
     paths.sort();
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn lists_non_file_fds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut pipe_fds = [-1i32; 2];
+        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+        let kq = unsafe { libc::kqueue() };
+        assert!(kq >= 0);
+
+        let paths = list_fd_paths().unwrap();
+        assert!(paths.iter().any(|p| p.starts_with("socket:[")));
+        assert!(paths.iter().any(|p| p.starts_with("pipe:[")));
+        assert!(paths.iter().any(|p| p == &format!("kqueue:[fd={kq}]")));
+
+        drop(listener);
+        unsafe {
+            libc::close(pipe_fds[0]);
+            libc::close(pipe_fds[1]);
+            libc::close(kq);
+        }
+    }
+
+    #[test]
+    fn dup_socket_shares_identity() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        use std::os::unix::io::AsRawFd;
+        let dup_fd = unsafe { libc::dup(listener.as_raw_fd()) };
+        assert!(dup_fd >= 0);
+
+        let info_orig = query_socket_fd_info(unsafe { libc::getpid() }, listener.as_raw_fd()).unwrap();
+        let info_dup = query_socket_fd_info(unsafe { libc::getpid() }, dup_fd).unwrap();
+        assert_ne!(info_orig.psi.soi_so, 0);
+        assert_eq!(info_orig.psi.soi_so, info_dup.psi.soi_so);
+
+        unsafe { libc::close(dup_fd) };
+        drop(listener);
+    }
 }

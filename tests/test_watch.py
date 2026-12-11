@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import os
+import socket
+import sys
 import threading
 import time
 
+import pytest
 from conftest import allocate_dirty_mb
 
 import proctrace
 from proctrace.core import ResourceDelta
+from proctrace.testing import Limits
 
 
 class TestMemoryTracking:
@@ -80,6 +85,48 @@ class TestFdTracking:
 
         for f in [base_file] + dup_leaked:
             f.close()
+
+    def test_pipe_leak_detection(self):
+        with proctrace.watch(memory=False, fds=True, threads=False) as probe:
+            r_fd, w_fd = os.pipe()
+
+        try:
+            assert probe.result.fd_delta >= 2
+            assert any(p.startswith("pipe:[") for p in probe.result.leaked_fds)
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows list_open_fds excludes socket handles",
+    )
+    def test_socket_and_dup_leak_detection(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        dup_fd = None
+        try:
+            with proctrace.watch(memory=False, fds=True, threads=False) as probe:
+                leaked_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                dup_fd = os.dup(sock.fileno())
+
+            try:
+                assert probe.result.fd_delta >= 2
+                socket_leaks = [
+                    p for p in probe.result.leaked_fds if p.startswith("socket:[")
+                ]
+                assert len(socket_leaks) >= 2
+
+                limits = Limits.from_options(
+                    max_fd_delta=0,
+                    allow_leaked=[r"^socket:\[.*\]$"],
+                )
+                assert limits.check(probe.result) == []
+            finally:
+                leaked_sock.close()
+        finally:
+            if dup_fd is not None:
+                os.close(dup_fd)
+            sock.close()
 
 
 class TestThreadTracking:

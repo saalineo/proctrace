@@ -272,6 +272,17 @@ class ResourceWatcher:
         else:
             fd_delta = max(0, raw_fd_delta)
 
+        # On Unix, snapshot open_fds matches the FD table directly; cross-check
+        # it so transient per-FD path-resolution races cannot hide a leak.
+        if (
+            self.fds
+            and sys.platform != "win32"
+            and snapshot_after is not None
+            and before is not None
+        ):
+            snap_fd_delta = max(0, snapshot_after.open_fds - before.open_fds)
+            fd_delta = max(fd_delta, snap_fd_delta)
+
         threads_before_set = set(self._threads_before)
         new_thread_names = [
             n for n in threads_after_names if n not in threads_before_set
