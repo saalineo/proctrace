@@ -165,7 +165,7 @@ class ResourceWatcher:
         if self.children:
             self._children_before = _count_children()
 
-        self._enter_time_ns = time.monotonic_ns()
+        self._enter_time_ns = time.perf_counter_ns()
 
         if self.memory or self.timeline:
             self._sampler = BackgroundSampler()
@@ -192,7 +192,7 @@ class ResourceWatcher:
         exc_tb: TracebackType | None,
     ) -> bool:
         """Stop tracking, compute deltas, and clean up background resources."""
-        exit_time_ns = time.monotonic_ns()
+        exit_time_ns = time.perf_counter_ns()
         self._running = False
 
         snapshot_after = (

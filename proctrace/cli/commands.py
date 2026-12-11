@@ -155,7 +155,7 @@ def cmd_run(args: argparse.Namespace) -> int:      #Execute a command in a child
         child_env["PYTHONPATH"] = f"{temp_dir}{os.pathsep}{cur_pp}" if cur_pp else temp_dir
 
     our_before = snapshot_resources()
-    t_start = time.monotonic_ns()
+    t_start = time.perf_counter_ns()
 
     try:
         try:
@@ -205,7 +205,7 @@ def cmd_run(args: argparse.Namespace) -> int:      #Execute a command in a child
                 time.sleep(0.005)
             proc.wait()
 
-        elapsed_ns = time.monotonic_ns() - t_start
+        elapsed_ns = time.perf_counter_ns() - t_start
         our_after = snapshot_resources()
 
         if peak_rss_bytes > 0:
@@ -336,7 +336,7 @@ def cmd_watch(args: argparse.Namespace) -> int:    # Live-monitor the RSS and VM
     print(f"{'Time':>8}  {'RSS MB':>10}  {'VMS MB':>10}", file=sys.stderr)
     print("-" * 32, file=sys.stderr)
 
-    t_start_ns = time.monotonic_ns()
+    t_start_ns = time.perf_counter_ns()
     t_ms_list: list[float] = []
     rss_list: list[int] = []
     vms_list: list[int] = []
@@ -344,7 +344,7 @@ def cmd_watch(args: argparse.Namespace) -> int:    # Live-monitor the RSS and VM
 
     try:
         while time.monotonic() < deadline:
-            now_ns = time.monotonic_ns()
+            now_ns = time.perf_counter_ns()
             rss_mb, vms_mb = _read_proc_mem(pid)
             elapsed = duration - (deadline - time.monotonic())
             line = f"{elapsed:>7.1f}s  {rss_mb:>9.1f}  {vms_mb:>9.1f}"

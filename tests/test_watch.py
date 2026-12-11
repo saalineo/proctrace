@@ -152,7 +152,8 @@ class TestThreadTracking:
         with proctrace.watch(memory=False, fds=False, threads=True) as probe:
             time.sleep(0.05)
 
-        assert probe.result.thread_delta == 0
+        # Unrelated daemon threads from earlier tests can exit mid-block (negative net delta).
+        assert probe.result.thread_delta <= 0
         assert probe.result.new_thread_names == []
 
 

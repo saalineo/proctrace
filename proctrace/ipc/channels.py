@@ -49,7 +49,7 @@ class TracedQueue:
     def put(
         self, item: Any, block: bool = True, timeout: float | None = None
     ) -> None:
-        t_put_ns = time.monotonic_ns()
+        t_put_ns = time.perf_counter_ns()
         self._q.put(item, block=block, timeout=timeout)
         self._put_times.append(t_put_ns)
 
@@ -63,7 +63,7 @@ class TracedQueue:
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
         item = self._q.get(block=block, timeout=timeout)
-        t_get_ns = time.monotonic_ns()
+        t_get_ns = time.perf_counter_ns()
 
         if self._put_times:
             t_put_ns = self._put_times.popleft()
@@ -101,14 +101,14 @@ class TracedPipe:
         self._write_times: deque[int] = deque(maxlen=max_tracked)
 
     def write(self, data: bytes) -> int:
-        t_write_ns = time.monotonic_ns()
+        t_write_ns = time.perf_counter_ns()
         n = os.write(self.write_fd, data)
         self._write_times.append(t_write_ns)
         return n
 
     def read(self, n: int) -> bytes:
         data = os.read(self.read_fd, n)
-        t_read_ns = time.monotonic_ns()
+        t_read_ns = time.perf_counter_ns()
         if self._write_times:
             t_write_ns = self._write_times.popleft()
             latency_us = (t_read_ns - t_write_ns) // 1000
@@ -136,15 +136,15 @@ class TracedSocket:
         self._stats = stats
 
     def sendall(self, data: bytes, flags: int = 0) -> None:
-        t0 = time.monotonic_ns()
+        t0 = time.perf_counter_ns()
         self._sock.sendall(data, flags)
-        latency_us = (time.monotonic_ns() - t0) // 1000
+        latency_us = (time.perf_counter_ns() - t0) // 1000
         self._stats.record_send(len(data), latency_us)
 
     def send(self, data: bytes, flags: int = 0) -> int:
-        t0 = time.monotonic_ns()
+        t0 = time.perf_counter_ns()
         n = self._sock.send(data, flags)
-        latency_us = (time.monotonic_ns() - t0) // 1000
+        latency_us = (time.perf_counter_ns() - t0) // 1000
         self._stats.record_send(n, latency_us)
         return n
 
