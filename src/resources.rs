@@ -197,7 +197,7 @@ pub fn list_fd_paths() -> Result<Vec<String>, ProctraceError> {
     Err(ProctraceError::UnsupportedPlatform)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn snapshot_pid(pid: u32) -> Option<(u64, u64, u32)> {
     backend::snapshot_pid(pid)
 }

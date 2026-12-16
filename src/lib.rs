@@ -44,8 +44,8 @@ fn register_signal_pipe(signal_num: i32) -> PyResult<(i32, i32)> {
     signal::register_signal_pipe(signal_num)
 }
 
-/// Windows only: (rss_bytes, vms_bytes, handle_count) for any pid, or None.
-#[cfg(windows)]
+/// Windows/macOS: (rss_bytes, vms_bytes, open_fds_or_handles) for any pid, or None.
+#[cfg(any(windows, target_os = "macos"))]
 #[pyfunction]
 fn snapshot_pid(pid: u32) -> Option<(u64, u64, u32)> {
     resources::snapshot_pid(pid)
@@ -66,7 +66,7 @@ fn _proctrace_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(list_open_fds, m)?)?;
     #[cfg(unix)]
     m.add_function(wrap_pyfunction!(register_signal_pipe, m)?)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     m.add_function(wrap_pyfunction!(snapshot_pid, m)?)?;
     #[cfg(windows)]
     m.add_function(wrap_pyfunction!(count_children, m)?)?;

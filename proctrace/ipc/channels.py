@@ -17,9 +17,20 @@ try:
         termios, "FIONREAD", 0x4004667F if sys.platform == "darwin" else 0x541B
     )
 except ImportError:
-    # Windows has no fcntl/termios; receive-queue depth is reported as 0%.
     fcntl = None  # type: ignore[assignment]
-    _FIONREAD: Final[int] = 0x4004667F if sys.platform == "darwin" else 0x541B
+    _FIONREAD: Final[int] = 0x4004667F if sys.platform in ("darwin", "win32") else 0x541B
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes as _wintypes
+
+    _ws2_32 = ctypes.windll.ws2_32  # type: ignore[attr-defined]
+    _ws2_32.ioctlsocket.argtypes = [
+        ctypes.c_size_t,
+        ctypes.c_long,
+        ctypes.POINTER(_wintypes.ULONG),
+    ]
+    _ws2_32.ioctlsocket.restype = ctypes.c_int
 
 if TYPE_CHECKING:
     from typing import Self
@@ -151,12 +162,18 @@ class TracedSocket:
     def recv(self, bufsize: int, flags: int = 0) -> bytes:
         pct = 0
         try:
-            if fcntl is None:
-                raise OSError("FIONREAD unavailable on this platform")
-            buf = struct.pack("I", 0)
-            result = fcntl.ioctl(self._sock.fileno(), _FIONREAD, buf)
-            waiting = struct.unpack("I", result)[0]
-            pct = min(100, int(waiting * 100 / bufsize)) if bufsize > 0 else 0
+            if sys.platform == "win32":
+                waiting_win = _wintypes.ULONG(0)
+                rc = _ws2_32.ioctlsocket(
+                    self._sock.fileno(), _FIONREAD, ctypes.byref(waiting_win)
+                )
+                if rc == 0 and bufsize > 0:
+                    pct = min(100, int(waiting_win.value * 100 / bufsize))
+            elif fcntl is not None:
+                buf = struct.pack("I", 0)
+                result = fcntl.ioctl(self._sock.fileno(), _FIONREAD, buf)
+                waiting = struct.unpack("I", result)[0]
+                pct = min(100, int(waiting * 100 / bufsize)) if bufsize > 0 else 0
         except OSError:
             pct = 0
 

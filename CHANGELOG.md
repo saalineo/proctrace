@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.0] - 2026-12-17
+
+### Added
+- **Windows Platform Support (Beta):** Implemented native Win32 resource backend (`src/resources/windows.rs`) supporting memory (`WorkingSetSize` / `PrivateUsage`), handle counts and file/pipe/console handle paths, CPU times, page faults, I/O counters, TCP socket states, per-thread CPU, `snapshot_pid()`, `count_children()`, and Windows CI/wheel builds (`x64`, `x86`).
+- **Windows Socket `FIONREAD` Support:** Added Winsock2 `ioctlsocket(FIONREAD)` receive-buffer backlog measurement in `TracedSocket.recv`.
+- **macOS Non-File FD Leak Tracking:** Extended `list_open_fds()` on macOS to resolve sockets, pipes, kqueues, POSIX shared memory/semaphores, and other non-vnode file descriptors (`PROX_FDTYPE_*`).
+- **macOS `watch --pid` FD Count:** Enabled `snapshot_pid()` on macOS using `PROC_PIDTASKINFO` + `PROC_PIDLISTFDS` so `proctrace watch --pid` reports live open FD counts on macOS.
+
+### Fixed
+- **Unix Watcher FD Delta Reconciliation:** Reconciled `fd_delta` with `leaked_fds` in `ResourceWatcher` on Unix.
+- **Monotonic Elapsed Timing:** Switched elapsed/latency measurements in `ResourceWatcher`, `TracedQueue`/`TracedPipe`/`TracedSocket`, and CLI `run` to `time.perf_counter_ns()`.
+- **Windows Platform Guards:** Guarded POSIX-only `fcntl` imports and signal-dump commands (`ConfigurationError` / exit code `1` on Windows).
+
 ## [0.1.2] - 2026-10-27
 
 ### Added

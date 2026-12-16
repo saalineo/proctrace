@@ -74,7 +74,7 @@ def _read_proc_fds(pid: int) -> int:
             return len(os.listdir(f"/proc/{pid}/fd"))
         except (OSError, FileNotFoundError):
             return 0
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         from proctrace._proctrace_core import snapshot_pid
 
         info = snapshot_pid(pid)

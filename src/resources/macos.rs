@@ -331,6 +331,10 @@ fn collect_macos_threads() -> Vec<(u64, String, u64, u64)> {
 }
 
 fn list_fd_info() -> Result<Vec<libc::proc_fdinfo>, ProctraceError> {
+    list_fd_info_for_pid(unsafe { libc::getpid() })
+}
+
+fn list_fd_info_for_pid(pid: libc::pid_t) -> Result<Vec<libc::proc_fdinfo>, ProctraceError> {
     // proc_pidinfo(PROC_PIDLISTFDS) rejects a NULL buffer, so query with a
     // real buffer and grow it by doubling until the table fits.
     let entry_size = std::mem::size_of::<libc::proc_fdinfo>() as i32;
@@ -340,7 +344,7 @@ fn list_fd_info() -> Result<Vec<libc::proc_fdinfo>, ProctraceError> {
         buf.resize(capacity as usize, unsafe { std::mem::zeroed() });
         let ret = unsafe {
             libc::proc_pidinfo(
-                libc::getpid(),
+                pid,
                 libc::PROC_PIDLISTFDS,
                 0,
                 buf.as_mut_ptr().cast::<libc::c_void>(),
@@ -376,6 +380,26 @@ fn list_fd_info() -> Result<Vec<libc::proc_fdinfo>, ProctraceError> {
 
 fn count_open_fds() -> Result<u32, ProctraceError> {
     Ok(list_fd_info()?.len() as u32)
+}
+
+/// Memory and open FD count of an arbitrary process, as (rss_bytes, vms_bytes, open_fds).
+pub fn snapshot_pid(pid: u32) -> Option<(u64, u64, u32)> {
+    let pid_t = pid as libc::pid_t;
+    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let ret = unsafe {
+        libc::proc_pidinfo(
+            pid_t,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&mut info as *mut libc::proc_taskinfo).cast::<libc::c_void>(),
+            std::mem::size_of::<libc::proc_taskinfo>() as i32,
+        )
+    };
+    if ret <= 0 {
+        return None;
+    }
+    let fd_count = list_fd_info_for_pid(pid_t).ok()?.len() as u32;
+    Some((info.pti_resident_size, info.pti_virtual_size, fd_count))
 }
 
 pub fn snapshot() -> Result<ResourceSnapshot, ProctraceError> {
