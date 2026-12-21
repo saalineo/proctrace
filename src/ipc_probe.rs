@@ -1,7 +1,11 @@
 use pyo3::prelude::*;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+fn lock_ring(ring: &Mutex<VecDeque<u64>>) -> MutexGuard<'_, VecDeque<u64>> {
+    ring.lock().unwrap_or_else(PoisonError::into_inner)
+}
 #[pyclass(weakref)]
 pub struct IpcStats {
     name: String,
@@ -25,7 +29,7 @@ impl IpcStats {
     }
 
     pub fn record_latency_us(&self, us: u64) {
-        let mut ring = self.latency_ring.lock().unwrap();
+        let mut ring = lock_ring(&self.latency_ring);
         if ring.len() >= self.ring_capacity {
             ring.pop_front();
         }
@@ -48,7 +52,7 @@ impl IpcStats {
     }
 
     pub fn avg_latency_us(&self) -> f64 {
-        let ring = self.latency_ring.lock().unwrap();
+        let ring = lock_ring(&self.latency_ring);
         if ring.is_empty() {
             return 0.0;
         }
@@ -56,7 +60,7 @@ impl IpcStats {
     }
 
     pub fn p99_latency_us(&self) -> f64 {
-        let ring = self.latency_ring.lock().unwrap();
+        let ring = lock_ring(&self.latency_ring);
         if ring.is_empty() {
             return 0.0;
         }
@@ -117,7 +121,7 @@ impl SocketStats {
 
     pub fn record_send(&self, bytes: u64, latency_us: u64) {
         self.bytes_sent.fetch_add(bytes, Ordering::Relaxed);
-        let mut ring = self.send_latency_ring.lock().unwrap();
+        let mut ring = lock_ring(&self.send_latency_ring);
         if ring.len() >= self.ring_capacity {
             ring.pop_front();
         }
@@ -154,7 +158,7 @@ impl SocketStats {
     }
 
     pub fn avg_send_latency_us(&self) -> f64 {
-        let ring = self.send_latency_ring.lock().unwrap();
+        let ring = lock_ring(&self.send_latency_ring);
         if ring.is_empty() {
             return 0.0;
         }

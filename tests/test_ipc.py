@@ -106,7 +106,7 @@ def test_ipc_socket_tracing():
 def test_fionread_opcode():
     from proctrace.ipc import _FIONREAD
     import sys
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "win32"):
         assert _FIONREAD == 0x4004667F
     else:
         assert _FIONREAD == 0x541B
