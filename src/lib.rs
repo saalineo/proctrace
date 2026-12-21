@@ -44,6 +44,12 @@ fn register_signal_pipe(signal_num: i32) -> PyResult<(i32, i32)> {
     signal::register_signal_pipe(signal_num)
 }
 
+#[cfg(unix)]
+#[pyfunction]
+fn unregister_signal_pipe(signal_num: i32) -> PyResult<()> {
+    signal::unregister_signal_pipe(signal_num)
+}
+
 /// Windows/macOS: (rss_bytes, vms_bytes, open_fds_or_handles) for any pid, or None.
 #[cfg(any(windows, target_os = "macos"))]
 #[pyfunction]
@@ -66,6 +72,8 @@ fn _proctrace_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(list_open_fds, m)?)?;
     #[cfg(unix)]
     m.add_function(wrap_pyfunction!(register_signal_pipe, m)?)?;
+    #[cfg(unix)]
+    m.add_function(wrap_pyfunction!(unregister_signal_pipe, m)?)?;
     #[cfg(any(windows, target_os = "macos"))]
     m.add_function(wrap_pyfunction!(snapshot_pid, m)?)?;
     #[cfg(windows)]

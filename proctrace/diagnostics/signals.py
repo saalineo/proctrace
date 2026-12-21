@@ -64,6 +64,16 @@ class SignalHandlerHandle:
 
         self.stop_event.set()
 
+        # Restore the prior OS signal handler and close the write FD first so
+        # any blocked select/read in the watcher thread sees EOF immediately.
+        try:
+            from proctrace._proctrace_core import unregister_signal_pipe
+
+            unregister_signal_pipe(self.signal_num)
+        except OSError:
+            pass
+        self.write_fd = -1
+
         # Join the thread with a short timeout to prevent shutdown hangs
         if self.thread.is_alive() and threading.current_thread() is not self.thread:
             self.thread.join(timeout=0.3)
@@ -131,7 +141,7 @@ def install_signal_handler(
             "Signal-triggered dumps rely on POSIX signals and are not supported on Windows."
         )
 
-    from proctrace._proctrace_core import register_signal_pipe
+    from proctrace._proctrace_core import register_signal_pipe, unregister_signal_pipe
 
     signal_num = SIGNAL_MAP.get(sig)
     if signal_num is None:
@@ -152,7 +162,16 @@ def install_signal_handler(
             loop = None
 
     out_stream, owns_stream = _resolve_output(output)
-    read_fd, write_fd = register_signal_pipe(signal_num)
+    try:
+        read_fd, write_fd = register_signal_pipe(signal_num)
+    except BaseException:
+        if owns_stream:
+            try:
+                out_stream.close()
+            except (OSError, ValueError):
+                pass
+        raise
+
     stop_event = threading.Event()
 
     def _watcher() -> None:
@@ -184,7 +203,23 @@ def install_signal_handler(
         name="proctrace-signal-watcher",
         daemon=True,
     )
-    watcher.start()
+    try:
+        watcher.start()
+    except BaseException:
+        try:
+            unregister_signal_pipe(signal_num)
+        except OSError:
+            pass
+        try:
+            os.close(read_fd)
+        except OSError:
+            pass
+        if owns_stream:
+            try:
+                out_stream.close()
+            except (OSError, ValueError):
+                pass
+        raise
 
     handle = SignalHandlerHandle(
         signal_num=signal_num,

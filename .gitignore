@@ -25,7 +25,7 @@ env/
 .idea/
 .vscode/
 *.swp
-/research-doc
+.agent
 
 # proctrace runtime files
 proctrace.log
