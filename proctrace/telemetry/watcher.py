@@ -142,6 +142,26 @@ class ResourceWatcher:
         self.on_exit: Callable[[ResourceDelta], None] | None = None
         self._running: bool = False
 
+    def _cleanup_trackers(self) -> None:
+        """Best-effort teardown for active background sampler and allocation tracker."""
+        if self._sampler is not None:
+            try:
+                self._sampler.stop()
+            except Exception:
+                pass
+            finally:
+                self._sampler = None
+
+        if self._alloc_tracker is not None:
+            try:
+                self._alloc_tracker.stop()
+            except Exception:
+                pass
+            finally:
+                self._alloc_tracker = None
+
+        self._objects_before = None
+
     def __enter__(self) -> Self:
         """Start resource tracking and spawn the background sampler if enabled."""
         if self.memory or self.fds or self.timeline:
@@ -168,21 +188,29 @@ class ResourceWatcher:
         self._enter_time_ns = time.perf_counter_ns()
 
         if self.memory or self.timeline:
-            self._sampler = BackgroundSampler()
-            self._sampler.start(self.sample_interval_ms)
+            sampler = BackgroundSampler()
+            sampler.start(self.sample_interval_ms)
+            self._sampler = sampler
 
         # Start allocation and object tracking AFTER baseline snapshot
         # so tracker startup itself does not count as resource growth
-        if self.attribution in ("objects", "all"):
-            from proctrace.alloc import get_object_census
-            self._objects_before = get_object_census()
+        try:
+            if self.attribution in ("objects", "all"):
+                from proctrace.alloc import get_object_census
+                self._objects_before = get_object_census()
 
-        if self.attribution in ("tracemalloc", "all"):
-            from proctrace.alloc import AllocationTracker
-            self._alloc_tracker = AllocationTracker(top=self.top, frames=self.frames)
-            self._alloc_tracker.start()
+            if self.attribution in ("tracemalloc", "all"):
+                from proctrace.alloc import AllocationTracker
+                tracker = AllocationTracker(top=self.top, frames=self.frames)
+                tracker.start()
+                self._alloc_tracker = tracker
 
-        self._running = True
+            self._running = True
+        except BaseException:
+            self._running = False
+            self._cleanup_trackers()
+            raise
+
         return self
 
     def __exit__(
@@ -194,6 +222,13 @@ class ResourceWatcher:
         """Stop tracking, compute deltas, and clean up background resources."""
         exit_time_ns = time.perf_counter_ns()
         self._running = False
+
+        try:
+            return self._finish_exit(exit_time_ns)
+        finally:
+            self._cleanup_trackers()
+
+    def _finish_exit(self, exit_time_ns: int) -> bool:
 
         snapshot_after = (
             snapshot_resources()

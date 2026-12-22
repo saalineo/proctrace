@@ -204,3 +204,54 @@ class TestResultType:
             pass
         assert probe.result.sample_interval_ms == 25
         assert probe.result.sample_interval_s == 0.025
+
+    def test_enter_failure_cleans_up_sampler(self, monkeypatch):
+        from proctrace.alloc import AllocationTracker
+
+        stopped = {"count": 0}
+        orig_stop = proctrace.telemetry.watcher.BackgroundSampler.stop
+
+        def tracking_stop(self):
+            stopped["count"] += 1
+            return orig_stop(self)
+
+        def fail_alloc_start(self):
+            raise RuntimeError("simulated tracker failure")
+
+        monkeypatch.setattr(proctrace.telemetry.watcher.BackgroundSampler, "stop", tracking_stop)
+        monkeypatch.setattr(AllocationTracker, "start", fail_alloc_start)
+
+        watcher = proctrace.watch(attribution="tracemalloc")
+        with pytest.raises(RuntimeError, match="simulated tracker failure"):
+            watcher.__enter__()
+
+        assert stopped["count"] == 1
+        assert watcher._sampler is None
+        assert watcher._alloc_tracker is None
+
+    def test_exit_snapshot_failure_cleans_up_sampler_and_tracemalloc(self, monkeypatch):
+        import tracemalloc
+
+        was_tracing = tracemalloc.is_tracing()
+        if was_tracing:
+            tracemalloc.stop()
+
+        watcher = proctrace.watch(attribution="tracemalloc")
+        watcher.__enter__()
+        assert tracemalloc.is_tracing()
+        assert watcher._sampler is not None
+
+        def fail_snapshot():
+            raise OSError("simulated snapshot failure")
+
+        monkeypatch.setattr(proctrace.telemetry.watcher, "snapshot_resources", fail_snapshot)
+
+        with pytest.raises(OSError, match="simulated snapshot failure"):
+            watcher.__exit__(None, None, None)
+
+        assert not tracemalloc.is_tracing()
+        assert watcher._sampler is None
+        assert watcher._alloc_tracker is None
+
+        if was_tracing:
+            tracemalloc.start()
