@@ -18,24 +18,26 @@ fn probe_version() -> &'static str {
 }
 
 #[pyfunction]
-fn snapshot_resources() -> PyResult<ResourceSnapshot> {
-    resources::snapshot().map_err(Into::into)
+fn snapshot_resources(py: Python<'_>) -> PyResult<ResourceSnapshot> {
+    py.detach(resources::snapshot).map_err(Into::into)
 }
 
 #[pyfunction]
 #[pyo3(signature = (cpu=false, io=false, sockets=false, threads_cpu=false))]
 fn snapshot_extended(
+    py: Python<'_>,
     cpu: bool,
     io: bool,
     sockets: bool,
     threads_cpu: bool,
 ) -> PyResult<ExtendedResourceSnapshot> {
-    resources::snapshot_extended(cpu, io, sockets, threads_cpu).map_err(Into::into)
+    py.detach(|| resources::snapshot_extended(cpu, io, sockets, threads_cpu))
+        .map_err(Into::into)
 }
 
 #[pyfunction]
-fn list_open_fds() -> PyResult<Vec<String>> {
-    resources::list_fd_paths().map_err(Into::into)
+fn list_open_fds(py: Python<'_>) -> PyResult<Vec<String>> {
+    py.detach(resources::list_fd_paths).map_err(Into::into)
 }
 
 #[cfg(unix)]
@@ -53,15 +55,15 @@ fn unregister_signal_pipe(signal_num: i32) -> PyResult<()> {
 /// Windows/macOS: (rss_bytes, vms_bytes, open_fds_or_handles) for any pid, or None.
 #[cfg(any(windows, target_os = "macos"))]
 #[pyfunction]
-fn snapshot_pid(pid: u32) -> Option<(u64, u64, u32)> {
-    resources::snapshot_pid(pid)
+fn snapshot_pid(py: Python<'_>, pid: u32) -> Option<(u64, u64, u32)> {
+    py.detach(|| resources::snapshot_pid(pid))
 }
 
 /// Windows only: number of direct child processes of this process.
 #[cfg(windows)]
 #[pyfunction]
-fn count_children() -> u32 {
-    resources::count_child_processes()
+fn count_children(py: Python<'_>) -> u32 {
+    py.detach(resources::count_child_processes)
 }
 
 #[pymodule]

@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -20,6 +24,7 @@ jobs:
         python-version: ["3.10", "3.11", "3.12"]
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -45,7 +50,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml') }}
+          key: ${{ runner.os }}-py${{ matrix.python-version }}-cargo-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-py${{ matrix.python-version }}-cargo-
 
       - name: Create virtual environment
         run: python -m venv .venv
@@ -55,12 +62,13 @@ jobs:
           source .venv/bin/activate 2>/dev/null || source .venv/Scripts/activate
           pip install maturin>=1.5 pytest>=8 pytest-asyncio twine
 
-      - name: Install package in editable mode
+      - name: Build and install editable package (dev profile)
         run: |
           source .venv/bin/activate 2>/dev/null || source .venv/Scripts/activate
-          pip install -e ".[dev]"
+          maturin develop
 
       - name: Run Clippy (Rust linter)
+        if: matrix.python-version == '3.12'
         run: cargo clippy -- -D warnings
 
       - name: Run tests
@@ -69,11 +77,13 @@ jobs:
           pytest tests/ -v --tb=short
 
       - name: Build release wheel
+        if: matrix.python-version == '3.12'
         run: |
           source .venv/bin/activate 2>/dev/null || source .venv/Scripts/activate
           maturin build --release
 
       - name: Check wheel
+        if: matrix.python-version == '3.12'
         run: |
           source .venv/bin/activate 2>/dev/null || source .venv/Scripts/activate
           python -m twine check target/wheels/*.whl

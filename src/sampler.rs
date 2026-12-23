@@ -69,10 +69,61 @@ impl BackgroundSampler {
     }
 
     /// Start background sampling at the specified polling interval (in milliseconds).
-    pub fn start(&mut self, interval_ms: u64) {
+    pub fn start(&mut self, py: Python<'_>, interval_ms: u64) {
         if self.handle.is_some() {
-            self.stop();
+            self.stop(py);
         }
+        let initial_snap = py.detach(|| snapshot().ok());
+        self.start_with_initial_snapshot(interval_ms, initial_snap);
+    }
+
+    /// Stop sampling and immediately unpark the background worker. Returns the peak RSS observed.
+    pub fn stop(&mut self, py: Python<'_>) -> u64 {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
+            py.detach(|| {
+                let _ = handle.join();
+            });
+        }
+        self.shared.peak_rss.load(Ordering::Acquire)
+    }
+
+    /// Default sample buffer capacity exposed to Python.
+    #[classattr]
+    pub const DEFAULT_CAPACITY: usize = DEFAULT_SAMPLE_CAPACITY;
+
+    /// Return the timestamp (nanoseconds relative to start) at which peak RSS was first reached.
+    pub fn peak_at_ns(&self) -> u64 {
+        self.shared.peak_at_ns.load(Ordering::Acquire)
+    }
+
+    /// Return the peak RSS observed in bytes.
+    pub fn peak_rss(&self) -> u64 {
+        self.shared.peak_rss.load(Ordering::Acquire)
+    }
+
+    /// Return a copy of all recorded time-series samples as `(t_ns, rss, vms, fds)` tuples.
+    ///
+    /// Copies the sample buffer under lock with a minimal critical section duration,
+    /// transforming into primitive Python tuples entirely outside the lock to eliminate GIL stalls.
+    pub fn samples(&self) -> Vec<(u64, u64, u64, u32)> {
+        let raw = {
+            let guard = self.shared.samples.lock().unwrap_or_else(|e| e.into_inner());
+            guard.clone()
+        };
+        raw.into_iter()
+            .map(|s| (s.t_ns, s.rss, s.vms, s.fds))
+            .collect()
+    }
+}
+
+impl BackgroundSampler {
+    fn start_with_initial_snapshot(
+        &mut self,
+        interval_ms: u64,
+        initial_snap: Option<crate::resources::ResourceSnapshot>,
+    ) {
         self.shared.stop.store(false, Ordering::SeqCst);
         self.shared.peak_rss.store(0, Ordering::SeqCst);
         self.shared.peak_at_ns.store(0, Ordering::SeqCst);
@@ -83,8 +134,7 @@ impl BackgroundSampler {
 
         let start_instant = Instant::now();
 
-        // Capture initial baseline sample synchronously at t = 0
-        if let Ok(snap) = snapshot() {
+        if let Some(snap) = initial_snap {
             let rss = snap.rss_bytes;
             self.shared.peak_rss.store(rss, Ordering::Relaxed);
             self.shared.peak_at_ns.store(0, Ordering::Relaxed);
@@ -169,8 +219,7 @@ impl BackgroundSampler {
         }));
     }
 
-    /// Stop sampling and immediately unpark the background worker. Returns the peak RSS observed.
-    pub fn stop(&mut self) -> u64 {
+    fn stop_blocking(&mut self) -> u64 {
         self.shared.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
             handle.thread().unpark();
@@ -179,32 +228,12 @@ impl BackgroundSampler {
         self.shared.peak_rss.load(Ordering::Acquire)
     }
 
-    /// Default sample buffer capacity exposed to Python.
-    #[classattr]
-    pub const DEFAULT_CAPACITY: usize = DEFAULT_SAMPLE_CAPACITY;
-
-    /// Return the timestamp (nanoseconds relative to start) at which peak RSS was first reached.
-    pub fn peak_at_ns(&self) -> u64 {
-        self.shared.peak_at_ns.load(Ordering::Acquire)
-    }
-
-    /// Return the peak RSS observed in bytes.
-    pub fn peak_rss(&self) -> u64 {
-        self.shared.peak_rss.load(Ordering::Acquire)
-    }
-
-    /// Return a copy of all recorded time-series samples as `(t_ns, rss, vms, fds)` tuples.
-    ///
-    /// Copies the sample buffer under lock with a minimal critical section duration,
-    /// transforming into primitive Python tuples entirely outside the lock to eliminate GIL stalls.
-    pub fn samples(&self) -> Vec<(u64, u64, u64, u32)> {
-        let raw = {
-            let guard = self.shared.samples.lock().unwrap_or_else(|e| e.into_inner());
-            guard.clone()
-        };
-        raw.into_iter()
-            .map(|s| (s.t_ns, s.rss, s.vms, s.fds))
-            .collect()
+    #[cfg(test)]
+    fn start_blocking(&mut self, interval_ms: u64) {
+        if self.handle.is_some() {
+            self.stop_blocking();
+        }
+        self.start_with_initial_snapshot(interval_ms, snapshot().ok());
     }
 }
 
@@ -216,7 +245,7 @@ impl Default for BackgroundSampler {
 
 impl Drop for BackgroundSampler {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_blocking();
     }
 }
 
@@ -227,28 +256,28 @@ mod tests {
     #[test]
     fn test_sampler_start_stop() {
         let mut sampler = BackgroundSampler::new(None);
-        sampler.start(10);
+        sampler.start_blocking(10);
         thread::sleep(Duration::from_millis(50));
-        let peak = sampler.stop();
+        let peak = sampler.stop_blocking();
         assert!(peak > 0);
     }
 
     #[test]
     fn test_sampler_restart_without_leak() {
         let mut sampler = BackgroundSampler::new(None);
-        sampler.start(10);
-        sampler.start(10);
+        sampler.start_blocking(10);
+        sampler.start_blocking(10);
         thread::sleep(Duration::from_millis(20));
-        let peak = sampler.stop();
+        let peak = sampler.stop_blocking();
         assert!(peak > 0);
     }
 
     #[test]
     fn test_sampler_zero_interval_does_not_panic() {
         let mut sampler = BackgroundSampler::new(None);
-        sampler.start(0);
+        sampler.start_blocking(0);
         thread::sleep(Duration::from_millis(20));
-        let peak = sampler.stop();
+        let peak = sampler.stop_blocking();
         assert!(peak > 0);
     }
 
@@ -256,7 +285,7 @@ mod tests {
     fn test_sampler_drop_cleans_up_thread() {
         let mut sampler = BackgroundSampler::new(None);
         let shared = Arc::clone(&sampler.shared);
-        sampler.start(10);
+        sampler.start_blocking(10);
         assert!(!shared.stop.load(Ordering::SeqCst));
         drop(sampler);
         assert!(shared.stop.load(Ordering::SeqCst));
@@ -279,9 +308,9 @@ mod tests {
     #[test]
     fn test_sampler_samples_monotonic() {
         let mut sampler = BackgroundSampler::new(None);
-        sampler.start(5);
+        sampler.start_blocking(5);
         thread::sleep(Duration::from_millis(30));
-        sampler.stop();
+        sampler.stop_blocking();
         let samples = sampler.samples();
         assert!(samples.len() >= 2, "Expected at least 2 samples, got {}", samples.len());
         for window in samples.windows(2) {
@@ -293,9 +322,9 @@ mod tests {
     fn test_sampler_decimation_bounds_capacity() {
         let cap = 4;
         let mut sampler = BackgroundSampler::new(Some(cap));
-        sampler.start(2);
+        sampler.start_blocking(2);
         thread::sleep(Duration::from_millis(60));
-        sampler.stop();
+        sampler.stop_blocking();
         let samples = sampler.samples();
         assert!(
             samples.len() <= cap,
@@ -313,10 +342,10 @@ mod tests {
     fn test_sampler_stop_promptness_via_unpark() {
         let mut sampler = BackgroundSampler::new(None);
         // Start with a large interval (1000ms)
-        sampler.start(1000);
+        sampler.start_blocking(1000);
         thread::sleep(Duration::from_millis(10));
         let start = Instant::now();
-        sampler.stop();
+        sampler.stop_blocking();
         let elapsed = start.elapsed();
         // stop() should wake immediately (< 50ms) via unpark
         assert!(
