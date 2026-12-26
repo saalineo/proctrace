@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import socket
 import sys
@@ -255,3 +256,42 @@ class TestResultType:
 
         if was_tracing:
             tracemalloc.start()
+
+    @pytest.mark.asyncio
+    async def test_async_context_manager_offloads_to_thread(self, monkeypatch):
+        import threading
+
+        loop_thread_id = threading.get_ident()
+        enter_threads: list[int] = []
+        exit_threads: list[int] = []
+
+        orig_enter = proctrace.ResourceWatcher.__enter__
+        orig_exit = proctrace.ResourceWatcher.__exit__
+
+        def tracked_enter(self):
+            enter_threads.append(threading.get_ident())
+            return orig_enter(self)
+
+        def tracked_exit(self, exc_type, exc_val, exc_tb):
+            exit_threads.append(threading.get_ident())
+            return orig_exit(self, exc_type, exc_val, exc_tb)
+
+        monkeypatch.setattr(proctrace.ResourceWatcher, "__enter__", tracked_enter)
+        monkeypatch.setattr(proctrace.ResourceWatcher, "__exit__", tracked_exit)
+
+        async with proctrace.watch(memory=True, fds=False, threads=False) as watcher:
+            await asyncio.sleep(0.01)
+
+        assert enter_threads and enter_threads[0] != loop_thread_id
+        assert exit_threads and exit_threads[0] != loop_thread_id
+        assert watcher.result is not None
+        assert isinstance(watcher.result, ResourceDelta)
+
+    @pytest.mark.asyncio
+    async def test_async_context_manager_propagates_exception(self):
+        watcher = proctrace.watch(memory=True, fds=False, threads=False)
+        with pytest.raises(RuntimeError, match="boom"):
+            async with watcher:
+                raise RuntimeError("boom")
+
+        assert watcher.result is not None

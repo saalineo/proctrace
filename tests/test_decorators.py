@@ -113,6 +113,53 @@ class TestAsyncDecorator:
         assert results["A"] is not results["B"]
 
     @pytest.mark.asyncio
+    async def test_async_probe_offloads_watcher_from_event_loop(self, monkeypatch):
+        import threading
+        import time
+
+        from proctrace.telemetry.watcher import ResourceWatcher
+
+        loop_thread_id = threading.get_ident()
+        enter_threads: list[int] = []
+        exit_threads: list[int] = []
+
+        orig_enter = ResourceWatcher.__enter__
+        orig_exit = ResourceWatcher.__exit__
+
+        def tracked_enter(self):
+            enter_threads.append(threading.get_ident())
+            time.sleep(0.03)
+            return orig_enter(self)
+
+        def tracked_exit(self, exc_type, exc_val, exc_tb):
+            exit_threads.append(threading.get_ident())
+            time.sleep(0.03)
+            return orig_exit(self, exc_type, exc_val, exc_tb)
+
+        monkeypatch.setattr(ResourceWatcher, "__enter__", tracked_enter)
+        monkeypatch.setattr(ResourceWatcher, "__exit__", tracked_exit)
+
+        @probe(memory=True, fds=False, threads=False, output="none")
+        async def probed_fn():
+            await asyncio.sleep(0.01)
+            return "ok"
+
+        ticker_ticks = 0
+
+        async def ticker():
+            nonlocal ticker_ticks
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+                ticker_ticks += 1
+
+        res, _ = await asyncio.gather(probed_fn(), ticker())
+        assert res == "ok"
+        assert ticker_ticks == 5
+        assert enter_threads and enter_threads[0] != loop_thread_id
+        assert exit_threads and exit_threads[0] != loop_thread_id
+        assert probed_fn.last_probe_result is not None
+
+    @pytest.mark.asyncio
     async def test_async_task_safety_isolation(self):
         import asyncio
 
@@ -135,3 +182,50 @@ class TestAsyncDecorator:
         assert results["A"] is not None
         assert results["B"] is not None
         assert results["A"] is not results["B"]
+
+    @pytest.mark.asyncio
+    async def test_async_probe_offloads_watcher_from_event_loop(self, monkeypatch):
+        import threading
+        import time
+
+        from proctrace.telemetry.watcher import ResourceWatcher
+
+        loop_thread_id = threading.get_ident()
+        enter_threads: list[int] = []
+        exit_threads: list[int] = []
+
+        orig_enter = ResourceWatcher.__enter__
+        orig_exit = ResourceWatcher.__exit__
+
+        def tracked_enter(self):
+            enter_threads.append(threading.get_ident())
+            time.sleep(0.03)
+            return orig_enter(self)
+
+        def tracked_exit(self, exc_type, exc_val, exc_tb):
+            exit_threads.append(threading.get_ident())
+            time.sleep(0.03)
+            return orig_exit(self, exc_type, exc_val, exc_tb)
+
+        monkeypatch.setattr(ResourceWatcher, "__enter__", tracked_enter)
+        monkeypatch.setattr(ResourceWatcher, "__exit__", tracked_exit)
+
+        @probe(memory=True, fds=False, threads=False, output="none")
+        async def probed_fn():
+            await asyncio.sleep(0.01)
+            return "ok"
+
+        ticker_ticks = 0
+
+        async def ticker():
+            nonlocal ticker_ticks
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+                ticker_ticks += 1
+
+        res, _ = await asyncio.gather(probed_fn(), ticker())
+        assert res == "ok"
+        assert ticker_ticks == 5
+        assert enter_threads and enter_threads[0] != loop_thread_id
+        assert exit_threads and exit_threads[0] != loop_thread_id
+        assert probed_fn.last_probe_result is not None

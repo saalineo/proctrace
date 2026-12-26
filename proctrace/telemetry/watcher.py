@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -227,6 +228,19 @@ class ResourceWatcher:
             return self._finish_exit(exit_time_ns)
         finally:
             self._cleanup_trackers()
+
+    async def __aenter__(self) -> Self:
+        """Enter the context manager on a worker thread to avoid blocking the event loop."""
+        return await asyncio.to_thread(self.__enter__)
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> bool:
+        """Exit the context manager on a worker thread to avoid blocking the event loop."""
+        return await asyncio.to_thread(self.__exit__, exc_type, exc_val, exc_tb)
 
     def _finish_exit(self, exit_time_ns: int) -> bool:
 

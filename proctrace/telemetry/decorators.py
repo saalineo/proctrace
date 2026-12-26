@@ -204,7 +204,7 @@ class AsyncProbeWrapper(_BaseProbeWrapper):
                 await self._fn(*args, **kwargs)
 
         watcher = self._create_watcher()
-        with watcher:
+        async with watcher:
             result = await self._fn(*args, **kwargs)
 
         self._publish_result(watcher.result)
