@@ -4,6 +4,7 @@ import os
 import socket as _socket
 import struct
 import sys
+import threading
 import time
 import weakref
 from collections import deque
@@ -48,21 +49,51 @@ def _register(stats: Any) -> Any:
 class TracedQueue:
     """Wrapper around queue.Queue tracking message latency and depth."""
 
-    __slots__ = ("_q", "_stats", "_put_times")
+    __slots__ = (
+        "_q",
+        "_stats",
+        "_put_times",
+        "_max_tracked",
+        "_untracked",
+        "_pending_puts",
+        "_lock",
+        "_cond",
+    )
 
     def __init__(
         self, queue: Any, stats: IpcStats, max_tracked: int = 1024
     ) -> None:
         self._q = queue
         self._stats = stats
+        self._max_tracked = max_tracked
         self._put_times: deque[int] = deque(maxlen=max_tracked)
+        self._untracked = 0
+        self._pending_puts = 0
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
 
     def put(
         self, item: Any, block: bool = True, timeout: float | None = None
     ) -> None:
         t_put_ns = time.perf_counter_ns()
-        self._q.put(item, block=block, timeout=timeout)
-        self._put_times.append(t_put_ns)
+        with self._lock:
+            self._pending_puts += 1
+        succeeded = False
+        try:
+            self._q.put(item, block=block, timeout=timeout)
+            succeeded = True
+        finally:
+            with self._lock:
+                self._pending_puts -= 1
+                if succeeded:
+                    if (
+                        self._untracked == 0
+                        and len(self._put_times) < self._max_tracked
+                    ):
+                        self._put_times.append(t_put_ns)
+                    else:
+                        self._untracked += 1
+                self._cond.notify_all()
 
         try:
             self._stats.record_depth(self._q.qsize())
@@ -76,9 +107,31 @@ class TracedQueue:
         item = self._q.get(block=block, timeout=timeout)
         t_get_ns = time.perf_counter_ns()
 
-        if self._put_times:
-            t_put_ns = self._put_times.popleft()
-            latency_us = (t_get_ns - t_put_ns) // 1000
+        t_put_ns: int | None = None
+        with self._lock:
+            if (
+                not self._put_times
+                and self._untracked == 0
+                and self._pending_puts > 0
+            ):
+                deadline = time.monotonic() + 0.05
+                while (
+                    not self._put_times
+                    and self._untracked == 0
+                    and self._pending_puts > 0
+                ):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(timeout=remaining)
+
+            if self._put_times:
+                t_put_ns = self._put_times.popleft()
+            elif self._untracked > 0:
+                self._untracked -= 1
+
+        if t_put_ns is not None:
+            latency_us = max(0, (t_get_ns - t_put_ns) // 1000)
             self._stats.record_latency_us(latency_us)
 
         return item
@@ -95,9 +148,25 @@ class TracedQueue:
 
 
 class TracedPipe:
-    """Wrapper around read/write file descriptors for OS pipe latency tracking."""
+    """Wrapper around read/write file descriptors for OS pipe latency tracking.
 
-    __slots__ = ("read_fd", "write_fd", "_stats", "_write_times")
+    Tracks write timestamps by cumulative byte-stream offset so partial reads
+    and coalesced writes stay synchronized with ``os.write``/``os.read`` calls.
+    """
+
+    __slots__ = (
+        "read_fd",
+        "write_fd",
+        "_stats",
+        "_write_times",
+        "_max_tracked",
+        "_bytes_written",
+        "_bytes_read",
+        "_untracked_until",
+        "_pending_writes",
+        "_lock",
+        "_cond",
+    )
 
     def __init__(
         self,
@@ -109,20 +178,63 @@ class TracedPipe:
         self.read_fd = read_fd
         self.write_fd = write_fd
         self._stats = stats
-        self._write_times: deque[int] = deque(maxlen=max_tracked)
+        self._max_tracked = max_tracked
+        self._write_times: deque[tuple[int, int]] = deque(maxlen=max_tracked)
+        self._bytes_written = 0
+        self._bytes_read = 0
+        self._untracked_until = 0
+        self._pending_writes = 0
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
 
     def write(self, data: bytes) -> int:
         t_write_ns = time.perf_counter_ns()
-        n = os.write(self.write_fd, data)
-        self._write_times.append(t_write_ns)
+        with self._lock:
+            self._pending_writes += 1
+        n = 0
+        try:
+            n = os.write(self.write_fd, data)
+        finally:
+            with self._lock:
+                self._pending_writes -= 1
+                if n > 0:
+                    self._bytes_written += n
+                    if (
+                        self._untracked_until <= self._bytes_read
+                        and len(self._write_times) < self._max_tracked
+                    ):
+                        self._write_times.append((self._bytes_written, t_write_ns))
+                    else:
+                        self._untracked_until = self._bytes_written
+                self._cond.notify_all()
         return n
 
     def read(self, n: int) -> bytes:
         data = os.read(self.read_fd, n)
         t_read_ns = time.perf_counter_ns()
-        if self._write_times:
-            t_write_ns = self._write_times.popleft()
-            latency_us = (t_read_ns - t_write_ns) // 1000
+        m = len(data)
+        if m == 0:
+            return data
+
+        t_write_ns: int | None = None
+        with self._lock:
+            read_end = self._bytes_read + m
+            if self._bytes_written < read_end and self._pending_writes > 0:
+                deadline = time.monotonic() + 0.05
+                while self._bytes_written < read_end and self._pending_writes > 0:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(timeout=remaining)
+
+            self._bytes_read = read_end
+            if self._write_times:
+                t_write_ns = self._write_times[0][1]
+                while self._write_times and self._write_times[0][0] <= read_end:
+                    self._write_times.popleft()
+
+        if t_write_ns is not None:
+            latency_us = max(0, (t_read_ns - t_write_ns) // 1000)
             self._stats.record_latency_us(latency_us)
         return data
 

@@ -150,3 +150,130 @@ def test_bounded_tracking_memory_safety():
         os.close(w_fd)
 
 
+def test_traced_queue_concurrent_producer_consumer_no_drift():
+    import threading
+
+    _registry.clear()
+    q = queue.Queue(maxsize=4)
+    tq = proctrace.trace_ipc(q, name="concurrent_queue", ring_capacity=8)
+    count = 200
+    received: list[int] = []
+
+    def producer():
+        for i in range(count):
+            tq.put(i)
+
+    def consumer():
+        for _ in range(count):
+            received.append(tq.get())
+
+    t_cons = threading.Thread(target=consumer)
+    t_prod = threading.Thread(target=producer)
+    t_cons.start()
+    t_prod.start()
+    t_prod.join(timeout=5)
+    t_cons.join(timeout=5)
+
+    assert received == list(range(count))
+    assert len(tq._put_times) == 0
+    assert tq._untracked == 0
+    assert tq.stats.total_messages() <= count
+
+
+def test_traced_queue_overflow_skips_instead_of_dropping_oldest():
+    _registry.clear()
+    q = queue.Queue()
+    tq = proctrace.trace_ipc(q, name="overflow_queue", ring_capacity=3)
+
+    for i in range(10):
+        tq.put(i)
+    assert len(tq._put_times) == 3
+    assert tq._untracked == 7
+
+    # Drain first 2 items (tracked), then put 1 more while untracked tail exists
+    assert tq.get() == 0
+    assert tq.get() == 1
+    assert len(tq._put_times) == 1
+    tq.put(10)
+    assert len(tq._put_times) == 1
+    assert tq._untracked == 8
+
+    # Drain remaining items
+    for expected in range(2, 11):
+        assert tq.get() == expected
+    assert len(tq._put_times) == 0
+    assert tq._untracked == 0
+
+    # Tracking resumes cleanly once drained
+    tq.put(99)
+    assert len(tq._put_times) == 1
+    assert tq.get() == 99
+    assert len(tq._put_times) == 0
+
+
+def test_traced_queue_failed_put_does_not_leak_timestamp():
+    _registry.clear()
+    q = queue.Queue(maxsize=1)
+    tq = proctrace.trace_ipc(q, name="full_queue")
+    tq.put("first")
+    with pytest.raises(queue.Full):
+        tq.put_nowait("second")
+    assert len(tq._put_times) == 1
+    assert tq.get() == "first"
+    assert len(tq._put_times) == 0
+
+
+def test_traced_pipe_partial_reads_and_coalesced_writes():
+    _registry.clear()
+    r_fd, w_fd = os.pipe()
+    try:
+        tp = proctrace.trace_pipe(r_fd, w_fd, name="stream_pipe")
+
+        # Partial reads: 1 write, 2 reads
+        tp.write(b"hello world")
+        assert tp.read(5) == b"hello"
+        assert len(tp._write_times) == 1
+        assert tp.read(6) == b" world"
+        assert len(tp._write_times) == 0
+
+        # Coalesced writes: 2 writes, 1 read
+        tp.write(b"abc")
+        tp.write(b"def")
+        assert len(tp._write_times) == 2
+        assert tp.read(6) == b"abcdef"
+        assert len(tp._write_times) == 0
+
+        # EOF should not consume timestamps or record latency
+        msgs_before = tp.stats.total_messages()
+        os.close(w_fd)
+        w_fd = -1
+        assert tp.read(16) == b""
+        assert tp.stats.total_messages() == msgs_before
+    finally:
+        os.close(r_fd)
+        if w_fd >= 0:
+            os.close(w_fd)
+
+
+def test_traced_pipe_overflow_and_recovery():
+    _registry.clear()
+    r_fd, w_fd = os.pipe()
+    try:
+        tp = proctrace.trace_pipe(r_fd, w_fd, name="overflow_pipe", ring_capacity=3)
+        for _ in range(10):
+            tp.write(b"x")
+        assert len(tp._write_times) == 3
+
+        assert tp.read(10) == b"xxxxxxxxxx"
+        assert len(tp._write_times) == 0
+
+        # Resumes tracking once drained
+        tp.write(b"ok")
+        assert len(tp._write_times) == 1
+        assert tp.read(2) == b"ok"
+        assert len(tp._write_times) == 0
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+
+
