@@ -289,3 +289,20 @@ def test_traced_pipe_overflow_and_recovery():
         os.close(w_fd)
 
 
+def test_zero_ring_capacity_does_not_store_samples():
+    from proctrace._proctrace_core import IpcStats, SocketStats
+
+    ipc_stats = IpcStats("zero_ipc", 0)
+    for us in (10, 20, 30):
+        ipc_stats.record_latency_us(us)
+    assert ipc_stats.total_messages() == 3
+    assert ipc_stats.avg_latency_us() == 0.0
+    assert ipc_stats.p99_latency_us() == 0.0
+
+    sock_stats = SocketStats("zero_sock", 0)
+    for i in range(5):
+        sock_stats.record_send(16, 100 + i)
+    assert sock_stats.bytes_sent() == 80
+    assert sock_stats.avg_send_latency_us() == 0.0
+
+

@@ -29,12 +29,15 @@ impl IpcStats {
     }
 
     pub fn record_latency_us(&self, us: u64) {
+        self.total_messages.fetch_add(1, Ordering::Relaxed);
+        if self.ring_capacity == 0 {
+            return;
+        }
         let mut ring = lock_ring(&self.latency_ring);
         if ring.len() >= self.ring_capacity {
             ring.pop_front();
         }
         ring.push_back(us);
-        self.total_messages.fetch_add(1, Ordering::Relaxed);
     }
     pub fn record_depth(&self, depth: u32) {
         let mut current = self.peak_depth.load(Ordering::Relaxed);
@@ -121,6 +124,9 @@ impl SocketStats {
 
     pub fn record_send(&self, bytes: u64, latency_us: u64) {
         self.bytes_sent.fetch_add(bytes, Ordering::Relaxed);
+        if self.ring_capacity == 0 {
+            return;
+        }
         let mut ring = lock_ring(&self.send_latency_ring);
         if ring.len() >= self.ring_capacity {
             ring.pop_front();
