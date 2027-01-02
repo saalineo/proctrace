@@ -297,6 +297,7 @@ class TracedSocket:
         return self
 
     def __exit__(self, *_) -> bool:
+        self._sock.close()
         return False
 
     @property
