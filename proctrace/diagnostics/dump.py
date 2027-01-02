@@ -6,10 +6,10 @@ import sys
 import threading
 import traceback
 from datetime import datetime, timezone
-from typing import IO
+from typing import IO, Any
 
 
-def _format_tasks(tasks: list[asyncio.Task], lines: list[str]) -> None:
+def _format_tasks(tasks: list[asyncio.Task[Any]], lines: list[str]) -> None:
     """Format asyncio tasks into human-readable lines."""
     if not tasks:
         lines.append("[asyncio] No running tasks\n")
@@ -74,7 +74,7 @@ def _dump_asyncio_tasks(
             except RuntimeError:
                 pass
 
-        tasks_to_dump: list[asyncio.Task] = []
+        tasks_to_dump: list[asyncio.Task[Any]] = []
         if target_loop is not None and not target_loop.is_closed():
             try:
                 tasks_to_dump = list(asyncio.all_tasks(target_loop))
@@ -102,7 +102,7 @@ def _dump_asyncio_tasks(
 
 
 def do_dump(
-    out: IO,
+    out: IO[str],
     include_asyncio: bool,
     loop: asyncio.AbstractEventLoop | None,
 ) -> None:
@@ -124,7 +124,7 @@ def do_dump(
 
     for thread in threading.enumerate():
         tid = thread.ident
-        frame = frames.get(tid)
+        frame = frames.get(tid) if tid is not None else None
         lines.append(f"Thread '{thread.name}' (id={tid}, daemon={thread.daemon})\n")
         if frame is not None:
             stack = traceback.extract_stack(frame)

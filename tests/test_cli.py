@@ -116,6 +116,9 @@ class TestCmdRun:
             patch("proctrace._proctrace_core.snapshot_resources") as mock_snap,
             patch("subprocess.Popen", return_value=fake_proc),
             patch("os.wait4", return_value=(12345, 0, fake_ru), create=True),
+            patch("os.WNOHANG", 0, create=True),
+            patch("os.WIFEXITED", return_value=True, create=True),
+            patch("os.WEXITSTATUS", return_value=0, create=True),
             patch("proctrace.cli.commands.sys.platform", "linux"),
         ):
             mock_snap.side_effect = [
@@ -148,6 +151,9 @@ class TestCmdRun:
             patch("proctrace._proctrace_core.snapshot_resources") as mock_snap,
             patch("subprocess.Popen", return_value=fake_proc),
             patch("os.wait4", return_value=(12345, 0, fake_ru), create=True),
+            patch("os.WNOHANG", 0, create=True),
+            patch("os.WIFEXITED", return_value=True, create=True),
+            patch("os.WEXITSTATUS", return_value=0, create=True),
             patch("proctrace.cli.commands.sys.platform", "darwin"),
         ):
             mock_snap.side_effect = [
@@ -171,6 +177,7 @@ class TestCmdRun:
             patch("proctrace._proctrace_core.snapshot_resources") as mock_snap,
             patch("subprocess.Popen", return_value=fake_proc),
             patch("os.wait4", side_effect=ChildProcessError, create=True),
+            patch("os.WNOHANG", 0, create=True),
         ):
             mock_snap.side_effect = [
                 _fake_snapshot(rss=100 * 1024 * 1024),

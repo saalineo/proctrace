@@ -44,7 +44,7 @@ class SignalHandlerHandle:
         write_fd: int,
         thread: threading.Thread,
         stop_event: threading.Event,
-        stream: IO,
+        stream: IO[str],
         owns_stream: bool,
     ) -> None:
         self.signal_num = signal_num
@@ -109,7 +109,7 @@ class SignalHandlerHandle:
         return False
 
 
-def _resolve_output(output: str | Path | IO) -> tuple[IO, bool]:
+def _resolve_output(output: str | Path | IO[str]) -> tuple[IO[str], bool]:
     """Resolve the destination stream and indicate if it is owned by proctrace."""
     if output == "stderr":
         return sys.stderr, False
@@ -121,7 +121,7 @@ def _resolve_output(output: str | Path | IO) -> tuple[IO, bool]:
 
 def install_signal_handler(
     sig: str = "SIGUSR1",
-    output: str | Path | IO = "stderr",
+    output: str | Path | IO[str] = "stderr",
     include_asyncio: bool = True,
     loop: asyncio.AbstractEventLoop | None = None,
 ) -> SignalHandlerHandle:

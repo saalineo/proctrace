@@ -14,12 +14,14 @@ try:
     import fcntl
     import termios
 
-    _FIONREAD: Final[int] = getattr(
+    _fionread: int = getattr(
         termios, "FIONREAD", 0x4004667F if sys.platform == "darwin" else 0x541B
     )
 except ImportError:
     fcntl = None  # type: ignore[assignment]
-    _FIONREAD: Final[int] = 0x4004667F if sys.platform in ("darwin", "win32") else 0x541B
+    _fionread = 0x4004667F if sys.platform in ("darwin", "win32") else 0x541B
+
+_FIONREAD: Final[int] = _fionread
 
 if sys.platform == "win32":
     import ctypes
@@ -34,6 +36,8 @@ if sys.platform == "win32":
     _ws2_32.ioctlsocket.restype = ctypes.c_int
 
 if TYPE_CHECKING:
+    import ctypes
+    from ctypes import wintypes as _wintypes
     from typing import Self
 
 from proctrace._proctrace_core import IpcStats

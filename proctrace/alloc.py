@@ -199,7 +199,7 @@ class ObjectGrowth(dict[str, int]):
             return sum(matches)
         raise KeyError(key)
 
-    def get(self, key: str, default: int = 0) -> int:  # type: ignore[override]
+    def get(self, key: str, default: int = 0) -> int:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
         try:
             return self[key]
         except KeyError:

@@ -4,7 +4,7 @@ import json
 import socket as _socket
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Literal
+from typing import IO, TYPE_CHECKING, Any, Literal
 
 from proctrace.core.types import ResourceDelta
 from proctrace.telemetry.watcher import ResourceWatcher
@@ -24,9 +24,9 @@ class ProctraceLogger:
     ) -> None:
         self.format = format
         self.min_rss_delta_mb = min_rss_delta_mb
-        self._stream: IO | None = None
+        self._stream: IO[str] | None = None
         self._socket: _socket.socket | None = None
-        self._entries: list[dict] = []
+        self._entries: list[dict[str, Any]] = []
 
         if isinstance(output, _socket.socket):
             self._socket = output

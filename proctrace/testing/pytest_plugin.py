@@ -183,14 +183,15 @@ class ProctracePlugin:
 
     def __init__(self, config: pytest.Config) -> None:
         self.config = config
-        self.enabled = config.getoption("--proctrace", default=False)
-        self.timeline = config.getoption("--proctrace-timeline", default=False)
+        self.enabled: bool = bool(config.getoption("--proctrace", default=False))
+        self.timeline: bool = bool(config.getoption("--proctrace-timeline", default=False))
         self.attribution = config.getoption("--proctrace-attribution", default=None)
         self.output_path = config.getoption("--proctrace-output", default=None)
         self.interval = config.getoption("--proctrace-interval", default=None)
         self.baseline_path = config.getoption("--proctrace-baseline", default=None)
-        self.update_baseline = config.getoption("--proctrace-update-baseline", default=False)
-        self.top_n = config.getoption("--proctrace-top", default=20)
+        self.update_baseline: bool = bool(config.getoption("--proctrace-update-baseline", default=False))
+        raw_top = config.getoption("--proctrace-top", default=20)
+        self.top_n: int = int(raw_top) if raw_top is not None else 20
 
         regression_spec = config.getoption("--proctrace-fail-on-regression", default=None)
         self.regression_tolerance: Tolerance | None = None

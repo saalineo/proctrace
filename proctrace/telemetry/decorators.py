@@ -8,7 +8,7 @@ import threading
 import types
 import weakref
 from collections.abc import Callable
-from typing import Any, Final, Literal, TypeVar
+from typing import Any, Final, Literal, TypeVar, cast
 
 from proctrace.core.types import ResourceDelta
 from proctrace.telemetry.watcher import ResourceWatcher
@@ -21,7 +21,7 @@ class _ProbeResultStorage:
 
     def __init__(self) -> None:
         self._thread_local = threading.local()
-        self._task_results: weakref.WeakKeyDictionary[asyncio.Task, ResourceDelta | None] = (
+        self._task_results: weakref.WeakKeyDictionary[asyncio.Task[Any], ResourceDelta | None] = (
             weakref.WeakKeyDictionary()
         )
 
@@ -125,6 +125,9 @@ class _BaseProbeWrapper:
         if self._output == "stderr":
             print(delta.report(), file=sys.stderr)
 
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError
+
     def __get__(self, instance: Any, owner: type[Any] | None = None) -> Any:
         if instance is None:
             return self
@@ -140,6 +143,7 @@ class SyncProbeWrapper(_BaseProbeWrapper):
                 self._fn(*args, **kwargs)
 
         watcher = self._create_watcher()
+        result: Any = None
         with watcher:
             result = self._fn(*args, **kwargs)
 
@@ -204,6 +208,7 @@ class AsyncProbeWrapper(_BaseProbeWrapper):
                 await self._fn(*args, **kwargs)
 
         watcher = self._create_watcher()
+        result: Any = None
         async with watcher:
             result = await self._fn(*args, **kwargs)
 
@@ -254,49 +259,55 @@ def probe(
 
     def decorator(fn: F) -> F:
         if inspect.iscoroutinefunction(fn):
-            return AsyncProbeWrapper(
-                fn,
-                memory=memory,
-                fds=fds,
-                threads=threads,
-                children=children,
-                sample_interval=sample_interval,
-                output=output,
-                store=store,
-                timeline=timeline,
-                attribution=attribution,
-                top=top,
-                attribution_top=attribution_top,
-                frames=frames,
-                attribution_frames=attribution_frames,
-                warmup=warmup,
-                cpu=cpu,
-                io=io,
-                sockets=sockets,
-                threads_cpu=threads_cpu,
-            )  # type: ignore
+            return cast(
+                F,
+                AsyncProbeWrapper(
+                    fn,
+                    memory=memory,
+                    fds=fds,
+                    threads=threads,
+                    children=children,
+                    sample_interval=sample_interval,
+                    output=output,
+                    store=store,
+                    timeline=timeline,
+                    attribution=attribution,
+                    top=top,
+                    attribution_top=attribution_top,
+                    frames=frames,
+                    attribution_frames=attribution_frames,
+                    warmup=warmup,
+                    cpu=cpu,
+                    io=io,
+                    sockets=sockets,
+                    threads_cpu=threads_cpu,
+                ),
+            )
         else:
-            return SyncProbeWrapper(
-                fn,
-                memory=memory,
-                fds=fds,
-                threads=threads,
-                children=children,
-                sample_interval=sample_interval,
-                output=output,
-                store=store,
-                timeline=timeline,
-                attribution=attribution,
-                top=top,
-                attribution_top=attribution_top,
-                frames=frames,
-                attribution_frames=attribution_frames,
-                warmup=warmup,
-                cpu=cpu,
-                io=io,
-                sockets=sockets,
-                threads_cpu=threads_cpu,
-            )  # type: ignore
+            return cast(
+                F,
+                SyncProbeWrapper(
+                    fn,
+                    memory=memory,
+                    fds=fds,
+                    threads=threads,
+                    children=children,
+                    sample_interval=sample_interval,
+                    output=output,
+                    store=store,
+                    timeline=timeline,
+                    attribution=attribution,
+                    top=top,
+                    attribution_top=attribution_top,
+                    frames=frames,
+                    attribution_frames=attribution_frames,
+                    warmup=warmup,
+                    cpu=cpu,
+                    io=io,
+                    sockets=sockets,
+                    threads_cpu=threads_cpu,
+                ),
+            )
 
     return decorator
 
