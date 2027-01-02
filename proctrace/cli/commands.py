@@ -212,6 +212,12 @@ def cmd_run(args: argparse.Namespace) -> int:      #Execute a command in a child
             rss_delta = peak_rss_bytes
         elif target_rss_bytes > 0:
             rss_delta = target_rss_bytes
+        elif child_rusage is not None and child_rusage.ru_maxrss > 0:
+            rss_delta = (
+                int(child_rusage.ru_maxrss)
+                if sys.platform == "darwin"
+                else int(child_rusage.ru_maxrss) * 1024
+            )
         else:
             rss_delta = our_after.rss_bytes - our_before.rss_bytes
 

@@ -96,6 +96,92 @@ class TestCmdRun:
             rc = cmd_run(args)
         assert rc == 42
 
+    def test_run_fast_exiting_child_uses_ru_maxrss_not_parent_delta(self, capsys):
+        """Fast-exiting child should report child ru_maxrss instead of parent RSS delta."""
+        args = _ns("run", command=["true"], json=True)
+        fake_proc = MagicMock()
+        fake_proc.pid = 12345
+        fake_proc.returncode = 0
+        fake_ru = types.SimpleNamespace(
+            ru_maxrss=2048,
+            ru_utime=0.01,
+            ru_stime=0.00,
+            ru_minflt=10,
+            ru_majflt=0,
+            ru_nvcsw=1,
+            ru_nivcsw=0,
+        )
+
+        with (
+            patch("proctrace._proctrace_core.snapshot_resources") as mock_snap,
+            patch("subprocess.Popen", return_value=fake_proc),
+            patch("os.wait4", return_value=(12345, 0, fake_ru), create=True),
+            patch("proctrace.cli.commands.sys.platform", "linux"),
+        ):
+            mock_snap.side_effect = [
+                _fake_snapshot(rss=100 * 1024 * 1024),
+                _fake_snapshot(rss=105 * 1024 * 1024),
+            ]
+            rc = cmd_run(args)
+
+        assert rc == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["rss_delta_bytes"] == 2048 * 1024
+
+    def test_run_fast_exiting_child_uses_ru_maxrss_bytes_on_darwin(self, capsys):
+        """On macOS (darwin), ru_maxrss is already in bytes."""
+        args = _ns("run", command=["true"], json=True)
+        fake_proc = MagicMock()
+        fake_proc.pid = 12345
+        fake_proc.returncode = 0
+        fake_ru = types.SimpleNamespace(
+            ru_maxrss=2_097_152,
+            ru_utime=0.01,
+            ru_stime=0.00,
+            ru_minflt=10,
+            ru_majflt=0,
+            ru_nvcsw=1,
+            ru_nivcsw=0,
+        )
+
+        with (
+            patch("proctrace._proctrace_core.snapshot_resources") as mock_snap,
+            patch("subprocess.Popen", return_value=fake_proc),
+            patch("os.wait4", return_value=(12345, 0, fake_ru), create=True),
+            patch("proctrace.cli.commands.sys.platform", "darwin"),
+        ):
+            mock_snap.side_effect = [
+                _fake_snapshot(rss=100 * 1024 * 1024),
+                _fake_snapshot(rss=105 * 1024 * 1024),
+            ]
+            rc = cmd_run(args)
+
+        assert rc == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["rss_delta_bytes"] == 2_097_152
+
+    def test_run_falls_back_to_parent_delta_when_no_child_rusage(self, capsys):
+        """When neither polling nor wait4 yields child RSS, fall back to parent delta."""
+        args = _ns("run", command=["true"], json=True)
+        fake_proc = MagicMock()
+        fake_proc.pid = 12345
+        fake_proc.returncode = 0
+
+        with (
+            patch("proctrace._proctrace_core.snapshot_resources") as mock_snap,
+            patch("subprocess.Popen", return_value=fake_proc),
+            patch("os.wait4", side_effect=ChildProcessError, create=True),
+        ):
+            mock_snap.side_effect = [
+                _fake_snapshot(rss=100 * 1024 * 1024),
+                _fake_snapshot(rss=105 * 1024 * 1024),
+            ]
+            rc = cmd_run(args)
+
+        assert rc == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["rss_delta_bytes"] == 5 * 1024 * 1024
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # cmd_dump
