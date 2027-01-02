@@ -13,8 +13,9 @@ use crate::resources::{now_ns, ExtendedResourceSnapshot, ResourceSnapshot};
 use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessHandleInformation};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, FILETIME, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR,
+    CloseHandle, GetHandleInformation, FILETIME, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR, NTSTATUS,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileType, GetFinalPathNameByHandleW, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE,
@@ -214,31 +215,114 @@ fn disk_handle_path(h: HANDLE) -> Option<String> {
     }
 }
 
+fn push_handle_path(h: HANDLE, value: usize, paths: &mut Vec<String>) {
+    match unsafe { GetFileType(h) } {
+        FILE_TYPE_DISK => {
+            if let Some(p) = disk_handle_path(h) {
+                paths.push(p);
+            }
+        }
+        FILE_TYPE_PIPE => paths.push(format!("pipe:[{value}]")),
+        FILE_TYPE_CHAR => paths.push(format!("char:[{value}]")),
+        _ => {}
+    }
+}
+
+#[repr(C)]
+struct ProcessHandleTableEntryInfo {
+    handle_value: HANDLE,
+    handle_count: usize,
+    pointer_count: usize,
+    granted_access: u32,
+    object_type_index: u32,
+    handle_attributes: u32,
+    reserved: u32,
+}
+
+#[repr(C)]
+struct ProcessHandleSnapshotInformation {
+    number_of_handles: usize,
+    reserved: usize,
+}
+
+fn try_list_fd_paths_nt() -> Option<Vec<String>> {
+    const STATUS_INFO_LENGTH_MISMATCH: NTSTATUS = 0xC0000004_u32 as i32;
+    let mut buf_size = 4096usize;
+    let mut buf: Vec<usize> = vec![0; buf_size / size_of::<usize>()];
+
+    for _ in 0..6 {
+        let mut return_len: u32 = 0;
+        let byte_len = (buf.len() * size_of::<usize>()) as u32;
+        let status = unsafe {
+            NtQueryInformationProcess(
+                GetCurrentProcess(),
+                ProcessHandleInformation,
+                buf.as_mut_ptr() as *mut core::ffi::c_void,
+                byte_len,
+                &mut return_len,
+            )
+        };
+        if status >= 0 {
+            let byte_cap = buf.len() * size_of::<usize>();
+            let header_size = size_of::<ProcessHandleSnapshotInformation>();
+            if byte_cap < header_size {
+                return None;
+            }
+            let header = unsafe { &*(buf.as_ptr() as *const ProcessHandleSnapshotInformation) };
+            let entry_size = size_of::<ProcessHandleTableEntryInfo>();
+            let max_entries = (byte_cap - header_size) / entry_size;
+            let count = header.number_of_handles.min(max_entries);
+            let entries_ptr = unsafe {
+                (buf.as_ptr() as *const u8).add(header_size) as *const ProcessHandleTableEntryInfo
+            };
+            let entries = unsafe { std::slice::from_raw_parts(entries_ptr, count) };
+
+            let mut paths = Vec::new();
+            for entry in entries {
+                let h = entry.handle_value;
+                push_handle_path(h, h as usize, &mut paths);
+            }
+            return Some(paths);
+        }
+        if status != STATUS_INFO_LENGTH_MISMATCH {
+            return None;
+        }
+        let needed = (return_len as usize).saturating_add(4096);
+        buf_size = needed.max(buf_size.saturating_mul(2));
+        let words = buf_size.div_ceil(size_of::<usize>());
+        buf.resize(words, 0);
+    }
+    None
+}
+
 /// Enumerate this process's file, pipe and console handles.
 ///
-/// Handle values are small multiples of 4, so valid ones are found by probing
-/// candidates until `GetProcessHandleCount` handles have been seen. Other kernel
-/// objects (events, mutexes, threads) are counted but not reported.
+/// Uses `NtQueryInformationProcess(ProcessHandleInformation)` on Windows 8+
+/// to snapshot open handles in a single syscall, falling back to a bounded
+/// handle-probing loop on older versions.
 pub fn list_fd_paths() -> Result<Vec<String>, ProctraceError> {
+    if let Some(paths) = try_list_fd_paths_nt() {
+        return Ok(paths);
+    }
+
     const MAX_HANDLE_VALUE: usize = 1 << 22;
+    const MAX_CONSECUTIVE_MISSES: usize = 8192;
     let total = handle_count()? as usize;
     let mut paths = Vec::new();
     let mut seen = 0usize;
+    let mut misses = 0usize;
     let mut value = 4usize;
     while seen < total && value <= MAX_HANDLE_VALUE {
         let h = value as HANDLE;
         let mut flags = 0u32;
         if unsafe { GetHandleInformation(h, &mut flags) } != 0 {
             seen += 1;
-            match unsafe { GetFileType(h) } {
-                FILE_TYPE_DISK => {
-                    if let Some(p) = disk_handle_path(h) {
-                        paths.push(p);
-                    }
-                }
-                FILE_TYPE_PIPE => paths.push(format!("pipe:[{value}]")),
-                FILE_TYPE_CHAR => paths.push(format!("char:[{value}]")),
-                _ => {}
+            misses = 0;
+            push_handle_path(h, value, &mut paths);
+        } else if seen > 0 {
+            misses += 1;
+            if misses >= MAX_CONSECUTIVE_MISSES {
+                break;
             }
         }
         value += 4;
