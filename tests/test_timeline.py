@@ -330,3 +330,27 @@ def test_timeline_plot_html_and_svg_markers(tmp_path):
     assert restored.rss == tl.rss
     assert restored.peak_at_ms == tl.peak_at_ms
 
+
+def test_render_svg_and_html_escape_title():
+    from proctrace.telemetry.plot import render_html, render_svg
+
+    malicious_title = '<script>alert("xss")</script> & \'test\''
+    expected_escaped = (
+        "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt; &amp; &#x27;test&#x27;"
+    )
+
+    empty_tl = Timeline(t_ms=[], rss=[], vms=[], fds=[])
+    empty_svg = render_svg(empty_tl, title=malicious_title)
+    assert malicious_title not in empty_svg
+    assert expected_escaped in empty_svg
+
+    tl = Timeline(t_ms=[0.0, 10.0], rss=[1000, 2000], vms=[2000, 3000], fds=[4, 5])
+    svg = render_svg(tl, title=malicious_title)
+    assert malicious_title not in svg
+    assert expected_escaped in svg
+
+    html_doc = render_html(tl, title=malicious_title)
+    assert malicious_title not in html_doc
+    assert f"<title>{expected_escaped}</title>" in html_doc
+    assert html_doc.count(expected_escaped) == 2
+

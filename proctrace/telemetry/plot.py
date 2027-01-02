@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -46,6 +47,7 @@ def render_svg(
     - Embedded full JSON data inside `<script type="application/json">` for machine readability.
     """
     tl = _resolve_timeline(timeline)
+    escaped_title = html.escape(title, quote=True)
 
     # Margins and plot bounding box
     margin_left = 75
@@ -67,7 +69,7 @@ def render_svg(
             f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
             f'width="100%" height="100%" style="font-family: system-ui, -apple-system, sans-serif;">\n'
             f'  <rect width="{width}" height="{height}" fill="#ffffff" rx="8" />\n'
-            f'  <text x="{width / 2:.1f}" y="32" text-anchor="middle" font-size="16" font-weight="bold" fill="#0f172a">{title}</text>\n'
+            f'  <text x="{width / 2:.1f}" y="32" text-anchor="middle" font-size="16" font-weight="bold" fill="#0f172a">{escaped_title}</text>\n'
             f'  <text x="{width / 2:.1f}" y="{height / 2:.1f}" text-anchor="middle" font-size="14" fill="#94a3b8">No timeline samples recorded</text>\n'
             f'  <script type="application/json" id="proctrace-timeline-data">{json_payload}</script>\n'
             f'</svg>'
@@ -188,7 +190,7 @@ def render_svg(
 
     svg_content = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="100%" height="100%" style="font-family: system-ui, -apple-system, sans-serif; background-color: #ffffff;">
   <rect width="{width}" height="{height}" fill="#ffffff" rx="8" />
-  <text x="{width / 2:.1f}" y="24" text-anchor="middle" font-size="16" font-weight="bold" fill="#0f172a">{title}</text>
+  <text x="{width / 2:.1f}" y="24" text-anchor="middle" font-size="16" font-weight="bold" fill="#0f172a">{escaped_title}</text>
 {legend_svg}
 
   <!-- Axes lines -->
@@ -229,6 +231,7 @@ def render_html(
     """Generate a self-contained responsive HTML page containing the SVG plot and metadata."""
     tl = _resolve_timeline(timeline)
     svg_plot = render_svg(tl, title=title, width=width, height=height)
+    escaped_title = html.escape(title, quote=True)
     json_payload = tl.to_json(indent=2)
 
     peak_rss_mb = ((tl.max_rss_bytes or 0) / _BYTES_PER_MB) if tl.rss else 0.0
@@ -243,7 +246,7 @@ def render_html(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{title}</title>
+  <title>{escaped_title}</title>
   <style>
     body {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
